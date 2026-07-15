@@ -1,0 +1,23 @@
+1. Which function called syscall?
+   usertrap (at kernel/trap.c:68)
+
+2. What is the value of p->trapframe->a7 and what does that value represent?
+   The value is 0xf (15), which represents SYS_open (the open system call).
+
+3. What was the previous mode that the CPU was in?
+   User mode (SPP bit in sstatus is 0).
+
+4. Write down the assembly instruction the kernel is panicing at. Which register corresponds to the variable num?
+   The panicing instruction is: lw a3,0(zero)
+   Register a3 corresponds to the variable num.
+
+5. Why does the kernel crash?
+   The kernel crashes because it dereferences a null pointer (address 0),
+   which is not mapped in the kernel address space. This causes a page fault.
+   The scause value 0xd confirms this is a Load page fault, and stval=0x0
+   confirms the faulting address is 0.
+
+6. What is the name of the process that was running when the kernel paniced?
+   What is its process id (pid)?
+   Process name: init
+   PID: 1

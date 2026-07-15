@@ -1,4 +1,4 @@
-#include "types.h"
+﻿#include "types.h"
 #include "riscv.h"
 #include "defs.h"
 #include "param.h"
@@ -104,4 +104,19 @@ sys_uptime(void)
   xticks = ticks;
   release(&tickslock);
   return xticks;
+}
+
+uint64
+sys_interpose(void)
+{
+  int mask;
+  char path[MAXPATH];
+  argint(0, &mask);
+  if(argstr(1, path, MAXPATH) >= 0) {
+    safestrcpy(myproc()->path, path, MAXPATH);
+  } else {
+    myproc()->path[0] = 0;
+  }
+  myproc()->mask = mask;
+  return 0;
 }
