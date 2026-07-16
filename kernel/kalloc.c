@@ -23,11 +23,70 @@ struct {
   struct run *freelist;
 } kmem;
 
+struct {
+  struct spinlock lock;
+  char *freelist;
+  int nfree;
+} ksuper;
+
+#define NSUPERPG 4
+
+void *
+superalloc(void)
+{
+  char *p;
+
+  acquire(&ksuper.lock);
+  p = ksuper.freelist;
+  if(p){
+    ksuper.freelist = *(char **)p;
+    ksuper.nfree -= 1;
+  }
+  release(&ksuper.lock);
+
+  if(p)
+    memset(p, 5, SUPERPGSIZE);
+  return p;
+}
+
+void
+superfree(void *pa)
+{
+  if(((uint64)pa % SUPERPGSIZE) != 0)
+    panic("superfree");
+
+  *(char **)pa = ksuper.freelist;
+  ksuper.freelist = (char*)pa;
+  ksuper.nfree += 1;
+}
+
 void
 kinit()
 {
+  char *p;
+  int i;
+
   initlock(&kmem.lock, "kmem");
+  initlock(&ksuper.lock, "ksuper");
+
   freerange(end, (void*)PHYSTOP);
+
+  // Allocate super pages: allocate 2MB physical memory
+  ksuper.freelist = 0;
+  ksuper.nfree = 0;
+  for(i = 0; i < NSUPERPG; i++){
+    p = (char *)kalloc();
+    if(p == 0)
+      panic("kinit: out of memory");
+    // Check if the block is super-page aligned
+    if(((uint64)p % SUPERPGSIZE) == 0){
+      superfree(p);
+    } else {
+      // Free and try again
+      kfree(p);
+      i--;
+    }
+  }
 }
 
 void
