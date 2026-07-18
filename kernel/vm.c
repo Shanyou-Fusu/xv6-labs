@@ -1,4 +1,4 @@
-#include "param.h"
+﻿#include "param.h"
 #include "types.h"
 #include "memlayout.h"
 #include "elf.h"
@@ -289,8 +289,7 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 
 // Given a parent process's page table, copy
 // its memory into a child's page table.
-// Copies both the page table and the
-// physical memory.
+// Copy the page table but share the physical pages (copy-on-write).
 // returns 0 on success, -1 on failure.
 // frees any allocated pages on failure.
 int
@@ -299,28 +298,67 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
-      continue;   // page table entry hasn't been allocated
+      continue;
     if((*pte & PTE_V) == 0)
-      continue;   // physical page hasn't been allocated
+      continue;
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
+    if(flags & PTE_W){
+      flags = (flags & ~PTE_W) | PTE_COW;
+      *pte = PA2PTE(pa) | flags;
     }
+    if(mappages(new, i, PGSIZE, pa, flags) != 0)
+      goto err;
+    krefinc((void*)pa);
   }
   return 0;
 
  err:
   uvmunmap(new, 0, i / PGSIZE, 1);
   return -1;
+}
+
+// Handle a COW page fault.
+// Allocate a new page, copy the old page content,
+// and update the PTE with PTE_W set and PTE_COW cleared.
+// Returns 0 on success, -1 on failure (out of memory).
+int
+cowfault(pagetable_t pagetable, uint64 va)
+{
+  pte_t *pte;
+  uint64 pa;
+  char *mem;
+  uint flags;
+
+  if(va >= MAXVA)
+    return -1;
+
+  pte = walk(pagetable, va, 0);
+  if(pte == 0)
+    return -1;
+  if((*pte & PTE_V) == 0)
+    return -1;
+  if((*pte & PTE_U) == 0)
+    return -1;
+  if((*pte & PTE_COW) == 0)
+    return -1;
+
+  pa = PTE2PA(*pte);
+  flags = PTE_FLAGS(*pte);
+
+  if((mem = kalloc()) == 0)
+    return -1;
+
+  memmove(mem, (char*)pa, PGSIZE);
+  kfree((void*)pa);
+
+  flags = (flags & ~PTE_COW) | PTE_W;
+  *pte = PA2PTE(mem) | flags;
+  sfence_vma();
+  return 0;
 }
 
 // mark a PTE invalid for user access.
@@ -358,6 +396,12 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
     }
 
     pte = walk(pagetable, va0, 0);
+    if((*pte & PTE_COW) != 0) {
+      if(cowfault(pagetable, va0) != 0)
+        return -1;
+      pte = walk(pagetable, va0, 0);
+      pa0 = walkaddr(pagetable, va0);
+    }
     // forbid copyout over read-only user text pages.
     if((*pte & PTE_W) == 0)
       return -1;
