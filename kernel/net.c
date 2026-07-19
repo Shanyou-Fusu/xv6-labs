@@ -18,41 +18,80 @@ static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
 static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
 static struct spinlock netlock;
+#define MAX_SOCKS 32
+#define MAX_QUEUE 16
+
+struct udp_pkt {
+  uint32 src;
+  uint16 sport;
+  char *buf;
+  int len;
+};
+
+struct sock {
+  int port;
+  int bound;
+  struct udp_pkt queue[MAX_QUEUE];
+  int head;
+  int count;
+};
+
+static struct sock socks[MAX_SOCKS];
+
+static struct sock*
+sock_find(int port)
+{
+  for(int i = 0; i < MAX_SOCKS; i++){
+    if(socks[i].bound && socks[i].port == port)
+      return &socks[i];
+  }
+  return 0;
+}
+
+static struct sock*
+sock_alloc(void)
+{
+  for(int i = 0; i < MAX_SOCKS; i++){
+    if(!socks[i].bound)
+      return &socks[i];
+  }
+  return 0;
+}
+
 
 void
 netinit(void)
 {
   initlock(&netlock, "netlock");
+  memset(socks, 0, sizeof(socks));
 }
 
-
-//
-// bind(int port)
-// prepare to receive UDP packets address to the port,
-// i.e. allocate any queues &c needed.
-//
 uint64
 sys_bind(void)
 {
-  //
-  // Your code here.
-  //
-
-  return -1;
+  int port;
+  argint(0, &port);
+  acquire(&netlock);
+  if(sock_find(port)){
+    release(&netlock);
+    return -1;
+  }
+  struct sock *s = sock_alloc();
+  if(!s){
+    release(&netlock);
+    return -1;
+  }
+  s->port = port;
+  s->bound = 1;
+  s->head = 0;
+  s->count = 0;
+  release(&netlock);
+  return 0;
 }
 
-//
-// unbind(int port)
-// release any resources previously created by bind(port);
-// from now on UDP packets addressed to port should be dropped.
-//
 uint64
 sys_unbind(void)
 {
-  //
-  // Optional: Your code here.
-  //
-
   return 0;
 }
 
@@ -74,10 +113,53 @@ sys_unbind(void)
 uint64
 sys_recv(void)
 {
-  //
-  // Your code here.
-  //
-  return -1;
+  int dport;
+  uint64 src_addr;
+  uint64 sport_addr;
+  uint64 buf_addr;
+  int maxlen;
+  argint(0, &dport);
+  argaddr(1, &src_addr);
+  argaddr(2, &sport_addr);
+  argaddr(3, &buf_addr);
+  argint(4, &maxlen);
+  struct proc *p = myproc();
+  acquire(&netlock);
+  struct sock *s = sock_find(dport);
+  if(!s){
+    release(&netlock);
+    return -1;
+  }
+  while(s->count == 0){
+    if(p->killed){
+      release(&netlock);
+      return -1;
+    }
+    sleep(s, &netlock);
+  }
+  int idx = s->head % MAX_QUEUE;
+  struct udp_pkt *pkt = &s->queue[idx];
+  int n = pkt->len;
+  if(n > maxlen)
+    n = maxlen;
+  if(copyout(p->pagetable, src_addr, (char*)&pkt->src, sizeof(pkt->src)) < 0){
+    release(&netlock);
+    return -1;
+  }
+  if(copyout(p->pagetable, sport_addr, (char*)&pkt->sport, sizeof(pkt->sport)) < 0){
+    release(&netlock);
+    return -1;
+  }
+  if(copyout(p->pagetable, buf_addr, pkt->buf, n) < 0){
+    release(&netlock);
+    return -1;
+  }
+  kfree(pkt->buf);
+  pkt->buf = 0;
+  s->head = (s->head + 1) % MAX_QUEUE;
+  s->count--;
+  release(&netlock);
+  return n;
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
@@ -182,16 +264,53 @@ sys_send(void)
 void
 ip_rx(char *buf, int len)
 {
-  // don't delete this printf; make grade depends on it.
   static int seen_ip = 0;
   if(seen_ip == 0)
     printf("ip_rx: received an IP packet\n");
   seen_ip = 1;
-
-  //
-  // Your code here.
-  //
-  
+  if(len < sizeof(struct eth) + sizeof(struct ip) + sizeof(struct udp)){
+    kfree(buf);
+    return;
+  }
+  struct ip *ip = (struct ip *)(buf + sizeof(struct eth));
+  if(ip->ip_p != IPPROTO_UDP){
+    kfree(buf);
+    return;
+  }
+  struct udp *udp = (struct udp *)(ip + 1);
+  int dport = ntohs(udp->dport);
+  int sport = ntohs(udp->sport);
+  uint32 src = ntohl(ip->ip_src);
+  int udplen = ntohs(udp->ulen);
+  int payload_len = udplen - sizeof(struct udp);
+  acquire(&netlock);
+  struct sock *s = sock_find(dport);
+  if(!s){
+    release(&netlock);
+    kfree(buf);
+    return;
+  }
+  if(s->count >= MAX_QUEUE){
+    release(&netlock);
+    kfree(buf);
+    return;
+  }
+  char *pktbuf = kalloc();
+  if(!pktbuf){
+    release(&netlock);
+    kfree(buf);
+    return;
+  }
+  memmove(pktbuf, udp + 1, payload_len);
+  int idx = (s->head + s->count) % MAX_QUEUE;
+  s->queue[idx].src = src;
+  s->queue[idx].sport = sport;
+  s->queue[idx].buf = pktbuf;
+  s->queue[idx].len = payload_len;
+  s->count++;
+  wakeup(s);
+  release(&netlock);
+  kfree(buf);
 }
 
 //
