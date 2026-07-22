@@ -5,6 +5,10 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fs.h"
+#include "sleeplock.h"
+#include "file.h"
+#include "fcntl.h"
 
 struct cpu cpus[NCPU];
 
@@ -124,6 +128,10 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+
+  // Initialize VMA
+  for(int i = 0; i < NVMA; i++)
+    p->vmas[i].used = 0;
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -283,6 +291,22 @@ kfork(void)
   for(i = 0; i < NOFILE; i++)
     if(p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
+
+  // Copy mmap regions
+  for(i = 0; i < NVMA; i++){
+    struct vma *v = &p->vmas[i];
+    if(v->used){
+      np->vmas[i].used = 1;
+      np->vmas[i].addr = v->addr;
+      np->vmas[i].len = v->len;
+      np->vmas[i].prot = v->prot;
+      np->vmas[i].flags = v->flags;
+      np->vmas[i].f = filedup(v->f);
+      np->vmas[i].offset = v->offset;
+    } else {
+      np->vmas[i].used = 0;
+    }
+  }
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
@@ -341,6 +365,36 @@ kexit(int status)
   iput(p->cwd);
   end_op();
   p->cwd = 0;
+
+  // Unmap all mmap regions
+  for(int i = 0; i < NVMA; i++){
+    struct vma *v = &p->vmas[i];
+    if(v->used){
+      // Write back MAP_SHARED pages
+      if(v->flags & MAP_SHARED && v->f){
+        for(int j = 0; j < v->len; j += PGSIZE){
+          pte_t *pte = walk(p->pagetable, v->addr + j, 0);
+          if(pte && (*pte & PTE_V)){
+            begin_op();
+            int off = v->offset + j;
+            ilock(v->f->ip);
+            int n = PGSIZE;
+            if(off + n > v->f->ip->size)
+              n = v->f->ip->size - off;
+            if(n > 0)
+              writei(v->f->ip, 1, v->addr + j, off, n);
+            iunlock(v->f->ip);
+            end_op();
+          }
+        }
+      }
+      uvmunmap(p->pagetable, v->addr, v->len / PGSIZE, 1);
+      if(v->f)
+        fileclose(v->f);
+      v->used = 0;
+      v->f = 0;
+    }
+  }
 
   acquire(&wait_lock);
 

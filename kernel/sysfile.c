@@ -503,3 +503,146 @@ sys_pipe(void)
   }
   return 0;
 }
+
+uint64
+sys_mmap(void)
+{
+  uint64 addr;
+  int len, prot, flags, fd, offset;
+  struct file *f;
+  struct proc *p = myproc();
+
+  argaddr(0, &addr);
+  argint(1, &len);
+  argint(2, &prot);
+  argint(3, &flags);
+  argint(4, &fd);
+  argint(5, &offset);
+
+  if(fd < 0 || fd >= NOFILE || (f = p->ofile[fd]) == 0)
+    return 0xffffffffffffffff;
+
+  if((flags & MAP_SHARED) && (f->writable == 0) && (prot & PROT_WRITE))
+    return 0xffffffffffffffff;
+
+  len = PGROUNDUP(len);
+
+  struct vma *v = 0;
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used == 0){
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if(v == 0)
+    return 0xffffffffffffffff;
+
+  uint64 mmap_addr = 0x40000000;
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used){
+      uint64 end = p->vmas[i].addr + p->vmas[i].len;
+      if(end > mmap_addr)
+        mmap_addr = end;
+    }
+  }
+
+  v->used = 1;
+  v->addr = mmap_addr;
+  v->len = len;
+  v->prot = prot;
+  v->flags = flags;
+  v->f = filedup(f);
+  v->offset = offset;
+
+  return v->addr;
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr;
+  int len;
+  struct proc *p = myproc();
+
+  argaddr(0, &addr);
+  argint(1, &len);
+
+  len = PGROUNDUP(len);
+
+  for(int i = 0; i < NVMA; i++){
+    struct vma *v = &p->vmas[i];
+    if(v->used && v->addr <= addr && addr < v->addr + v->len){
+      if(addr == v->addr && len == v->len){
+        for(int j = 0; j < v->len; j += PGSIZE){
+          pte_t *pte = walk(p->pagetable, v->addr + j, 0);
+          if(pte && (*pte & PTE_V)){
+            if((v->flags & MAP_SHARED) && v->f){
+              begin_op();
+              int off = v->offset + j;
+              ilock(v->f->ip);
+              int n = PGSIZE;
+              if(off + n > v->f->ip->size)
+                n = v->f->ip->size - off;
+              if(n > 0)
+                writei(v->f->ip, 1, v->addr + j, off, n);
+              iunlock(v->f->ip);
+              end_op();
+            }
+          }
+        }
+        uvmunmap(p->pagetable, v->addr, v->len / PGSIZE, 1);
+        fileclose(v->f);
+        v->used = 0;
+        v->f = 0;
+        return 0;
+      } else if(addr == v->addr){
+        for(int j = 0; j < len; j += PGSIZE){
+          pte_t *pte = walk(p->pagetable, v->addr + j, 0);
+          if(pte && (*pte & PTE_V)){
+            if((v->flags & MAP_SHARED) && v->f){
+              begin_op();
+              int off = v->offset + j;
+              ilock(v->f->ip);
+              int n = PGSIZE;
+              if(off + n > v->f->ip->size)
+                n = v->f->ip->size - off;
+              if(n > 0)
+                writei(v->f->ip, 1, v->addr + j, off, n);
+              iunlock(v->f->ip);
+              end_op();
+            }
+          }
+        }
+        uvmunmap(p->pagetable, v->addr, len / PGSIZE, 1);
+        v->addr += len;
+        v->len -= len;
+        v->offset += len;
+        return 0;
+      } else if(addr + len == v->addr + v->len){
+        for(int j = len; j > 0; j -= PGSIZE){
+          uint64 pg = addr + j - PGSIZE;
+          pte_t *pte = walk(p->pagetable, pg, 0);
+          if(pte && (*pte & PTE_V)){
+            if((v->flags & MAP_SHARED) && v->f){
+              int off = v->offset + (pg - v->addr);
+              begin_op();
+              ilock(v->f->ip);
+              int n = PGSIZE;
+              if(off + n > v->f->ip->size)
+                n = v->f->ip->size - off;
+              if(n > 0)
+                writei(v->f->ip, 1, pg, off, n);
+              iunlock(v->f->ip);
+              end_op();
+            }
+          }
+        }
+        uvmunmap(p->pagetable, addr, len / PGSIZE, 1);
+        v->len -= len;
+        return 0;
+      }
+      return -1;
+    }
+  }
+  return -1;
+}

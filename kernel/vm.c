@@ -7,6 +7,9 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "fs.h"
+#include "sleeplock.h"
+#include "fcntl.h"
+#include "file.h"
 
 /*
  * the kernel's page table.
@@ -483,4 +486,51 @@ ismapped(pagetable_t pagetable, uint64 va)
     return 1;
   }
   return 0;
+}
+
+
+int
+mmapfault(uint64 va, uint64 scause)
+{
+  struct proc *p = myproc();
+  va = PGROUNDDOWN(va);
+
+  for(int i = 0; i < NVMA; i++){
+    struct vma *v = &p->vmas[i];
+    if(v->used && va >= v->addr && va < v->addr + v->len){
+      if(scause == 15 && !(v->prot & PROT_WRITE))
+        return -1;
+      if(scause == 13 && !(v->prot & PROT_READ))
+        return -1;
+
+      if(ismapped(p->pagetable, va))
+        return -1;
+
+      char *mem = kalloc();
+      if(mem == 0)
+        return -1;
+      memset(mem, 0, PGSIZE);
+
+      if(v->f){
+        int off = v->offset + (va - v->addr);
+        begin_op();
+        ilock(v->f->ip);
+        readi(v->f->ip, 0, (uint64)mem, off, PGSIZE);
+        iunlock(v->f->ip);
+        end_op();
+      }
+
+      int perm = PTE_U;
+      if(v->prot & PROT_READ) perm |= PTE_R;
+      if(v->prot & PROT_WRITE) perm |= PTE_W;
+      if(v->prot & PROT_EXEC) perm |= PTE_X;
+
+      if(mappages(p->pagetable, va, PGSIZE, (uint64)mem, perm) != 0){
+        kfree(mem);
+        return -1;
+      }
+      return 0;
+    }
+  }
+  return -1;
 }
