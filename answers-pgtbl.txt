@@ -1,0 +1,9 @@
+1. The pgtbl lab focuses on understanding RISC-V Sv39 page tables, including 3-level page table walking, huge pages (superpages), and kernel/user page table isolation.
+
+2. ugetpid: Implement a user-space function that reads the PID directly from a read-only page mapped in user space (USYSCALL), avoiding the overhead of a system call.
+
+3. print_kpgtbl: Walk the kernel page table using the existing walk() function or similar logic, printing PTEs at each level (L2, L1, L0) with their virtual addresses and flags.
+
+4. superpg: Modify the page table and kalloc to support 2MB super-pages. This requires allocating 2MB-aligned physical memory, setting the RSW bit in the PTE to mark it as a superpage, and handling both allocation and freeing correctly.
+
+5. Key insight: In Sv39, a super-page (2MB) uses only L2 and L1 levels. The L1 PTE's V bit is set but not the X/W/R bits directly - instead, a leaf PTE at L1 level with R/W/X flags maps a 2MB contiguous region.

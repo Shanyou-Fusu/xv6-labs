@@ -1,0 +1,7 @@
+1. The purpose of the traps lab is to understand interrupts, exceptions, and system call handling in xv6 by implementing backtrace and alarm features.
+
+2. For backtrace: we walk the stack frame by reading the fp (frame pointer) register, each frame contains the saved return address at fp[-1] and the previous fp at fp[-2]. We stop when the frame pointer is on a different page.
+
+3. For alarm: we add fields to struct proc to track the alarm interval, handler pointer, ticks elapsed, and trapframe backup. In usertrap(), we increment the counter and call the handler when the interval expires, carefully saving/restore user registers to avoid clobbering them.
+
+4. The key challenges include correctly manipulating the RISC-V stack frame layout, and preserving user register state when invoking the alarm handler so that execution can resume transparently.

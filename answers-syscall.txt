@@ -1,0 +1,7 @@
+1. The purpose of the syscall lab is to understand how system calls work in xv6 by implementing trace and sysinfo system calls.
+
+2. For the trace system call: we add a mask field to the proc structure, modify fork to inherit the mask, modify syscall() to print when the masked syscall returns, and implement the trace() syscall to set the mask.
+
+3. For the sysinfo system call: we need to collect the number of free memory pages by walking through the free list in kalloc.c, and count the number of processes in proc.c, then copy the struct back to user space using copyout().
+
+4. The key challenge is correctly passing data between kernel and user space, and understanding how to traverse kernel data structures (free list, process list).
